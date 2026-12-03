@@ -21,6 +21,8 @@ Disco *criarDisco() //Discos são criados no heap
     {
         (*novoDisco).blocos[i] = criarbloco();
         (*novoDisco).bitmap[i] = false;
+        (*novoDisco).papeis_blocos[i] = TIPO_BLOCO_LIVRE;
+        (*novoDisco).donos_blocos[i] = UINT32_MAX;
     }
 
     disco_null:
