@@ -100,6 +100,181 @@ static bool analisarTamanho(const char *texto, size_t *tamanho)
     return true;
 }
 
+static bool analisarAlgoritmo(const char *texto, AlgoritmoEscalonamento *algoritmo)
+{
+    if (texto == NULL || algoritmo == NULL)
+    {
+        return false;
+    }
+    if (strcmp(texto, "fcfs") == 0)
+    {
+        *algoritmo = ESCALONAMENTO_FCFS;
+    }
+    else if (strcmp(texto, "sstf") == 0)
+    {
+        *algoritmo = ESCALONAMENTO_SSTF;
+    }
+    else if (strcmp(texto, "scan") == 0)
+    {
+        *algoritmo = ESCALONAMENTO_SCAN;
+    }
+    else if (strcmp(texto, "cscan") == 0 || strcmp(texto, "c-scan") == 0)
+    {
+        *algoritmo = ESCALONAMENTO_CSCAN;
+    }
+    else
+    {
+        return false;
+    }
+    return true;
+}
+
+static void imprimirStatusDisco(const Disco *disco)
+{
+    if (disco == NULL)
+    {
+        return;
+    }
+    printf("Tipo: %s | Algoritmo: %s | Requisicoes processadas: %llu | Movimento acumulado: %llu trilhas\n",
+        disco->ssd_ativo ? "SSD" : "HDD", nomeAlgoritmoDisco(disco->algoritmo),
+        (unsigned long long)disco->operacoes_io, (unsigned long long)disco->movimento_total);
+    if (disco->ssd_ativo)
+    {
+        uint32_t minimo = UINT32_MAX;
+        uint32_t maximo = 0;
+        uint64_t soma = 0;
+        size_t ocupadas = 0;
+        for (size_t i = 0; i < TAMANHO_DISCO; i++)
+        {
+            uint32_t ciclos = disco->ciclos_apagamento[i];
+            if (ciclos < minimo)
+            {
+                minimo = ciclos;
+            }
+            if (ciclos > maximo)
+            {
+                maximo = ciclos;
+            }
+            soma += ciclos;
+            ocupadas += disco->pagina_ssd_ocupada[i] ? 1 : 0;
+        }
+        printf("Paginas fisicas ocupadas: %zu/%d | Ciclos de apagamento min/medio/max: %u/%.2f/%u\n",
+            ocupadas, TAMANHO_DISCO, minimo,
+            (double)soma / TAMANHO_DISCO, maximo);
+        for (size_t logica = 0; logica < TAMANHO_DISCO; logica++)
+        {
+            uint32_t fisica = disco->pagina_logica_para_fisica[logica];
+            if (fisica != UINT32_MAX)
+            {
+                printf("Pagina logica %zu -> fisica %u (apagamentos: %u)\n",
+                    logica, fisica, disco->ciclos_apagamento[fisica]);
+            }
+        }
+    }
+}
+
+static bool executarDemoSSD(void)
+{
+    uint32_t blocos[] = {1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3};
+    Disco simulacao = {0};
+    simulacao.quantidade_blocos = TAMANHO_DISCO;
+    simulacao.algoritmo = ESCALONAMENTO_SSTF;
+    for (size_t i = 0; i < TAMANHO_DISCO; i++)
+    {
+        simulacao.pagina_logica_para_fisica[i] = UINT32_MAX;
+    }
+    if (!configurarSSD(&simulacao, true))
+    {
+        return false;
+    }
+    puts("\n--- DEMONSTRACAO SSD: PAGINAS E WEAR LEVELING ---");
+    for (size_t lote = 0; lote < 2; lote++)
+    {
+        if (!processarOperacoesIO(&simulacao, blocos,
+            sizeof(blocos) / sizeof(blocos[0]), true))
+        {
+            return false;
+        }
+    }
+    imprimirStatusDisco(&simulacao);
+    return true;
+}
+
+static bool executarDemoRaid(NivelRaid nivel, size_t disco_falho)
+{
+    ArranjoRaid raid;
+    unsigned char original[MAX_DADOS_RAID5];
+    unsigned char recuperado[MAX_DADOS_RAID5];
+    size_t tamanho = nivel == RAID_1 ? TAMANHO_BLOCO : MAX_DADOS_RAID5;
+    size_t tamanho_lido = 0;
+
+    if (!inicializarRaid(&raid, nivel))
+    {
+        return false;
+    }
+    for (size_t i = 0; i < tamanho; i++)
+    {
+        original[i] = (unsigned char)('A' + i % 26);
+    }
+    if (!escreverRaid(&raid, original, tamanho))
+    {
+        puts("Falha ao gravar os dados no arranjo RAID.");
+        return false;
+    }
+
+    printf("\n--- DEMONSTRACAO RAID %d ---\n",
+        nivel == RAID_0 ? 0 : (nivel == RAID_1 ? 1 : 5));
+    printf("Capacidade de dados: %zu bytes em %d discos fisicos.\n", tamanho, NUMERO_DISCOS_RAID);
+    if (nivel == RAID_0)
+    {
+        puts("Distribuicao: striping de dados entre os discos (sem paridade).");
+        puts("Disco 1: bloco de dados 1");
+        puts("Disco 2: bloco de dados 2");
+    }
+    else if (nivel == RAID_1)
+    {
+        puts("Distribuicao: copia espelhada dos dados nos tres discos.");
+    }
+    else
+    {
+        puts("Disco 1: bloco de dados 1 (4 KiB)");
+        puts("Disco 2: bloco de dados 2 (4 KiB)");
+        puts("Disco 3: paridade XOR(Disco 1, Disco 2)");
+    }
+
+    if (disco_falho > 0)
+    {
+        if (!definirFalhaRaid(&raid, disco_falho - 1, true))
+        {
+            puts("Numero do disco invalido; use um valor entre 1 e 3.");
+            return false;
+        }
+        printf("\n[FALHA SIMULADA] Falha forcada no disco %zu.\n", disco_falho);
+        if (nivel == RAID_5 && disco_falho <= 2)
+        {
+            printf("Reconstruindo os dados do disco %zu com XOR entre o outro bloco de dados e a paridade.\n",
+                disco_falho);
+        }
+        else if (nivel == RAID_1)
+        {
+            puts("Leitura redirecionada para uma copia espelhada saudavel.");
+        }
+    }
+
+    if (!lerRaid(&raid, recuperado, sizeof(recuperado), &tamanho_lido))
+    {
+        puts("Leitura indisponivel: o nivel RAID nao tolera esta falha.");
+        return true;
+    }
+    if (tamanho_lido != tamanho || memcmp(original, recuperado, tamanho) != 0)
+    {
+        puts("Falha ao validar os dados recuperados.");
+        return false;
+    }
+    puts("Leitura/recuperacao: OK (dados identicos ao original).");
+    return true;
+}
+
 static void imprimirAjuda(void)
 {
     puts("Comandos:");
@@ -108,12 +283,18 @@ static void imprimirAjuda(void)
     puts("  ls [PATH]                     lista diretorio");
     puts("  tree [PATH]                   mostra a arvore hierarquica");
     puts("  cd PATH | pwd                 navega e mostra o diretorio atual");
-    puts("  read PATH                     le o conteudo do arquivo");
-    puts("  write PATH TEXTO              substitui o conteudo do arquivo");
+    puts("  read PATH | read_file PATH    le o conteudo do arquivo");
+    puts("  write PATH TEXTO              write_file tambem e aceito");
     puts("  resize PATH TAMANHO           altera o tamanho do arquivo");
     puts("  update PATH TEXTO             atualiza o conteudo do arquivo");
     puts("  rm PATH | rmdir PATH          remove arquivo ou diretorio vazio");
     puts("  fs_status [--details]         mostra uso, mapa e fragmentacao");
+    puts("  disk_algo fcfs|sstf|scan|cscan seleciona algoritmo HDD");
+    puts("  disk_demo [ALGORITMO]         demonstra fila e deslocamento do braco");
+    puts("  disk_status                   mostra estatisticas HDD/SSD");
+    puts("  storage hdd|ssd               seleciona o modelo de armazenamento");
+    puts("  ssd_demo                      demonstra paginas e wear leveling");
+    puts("  raid_demo 0|1|5 [DISCO_FALHO] testa distribuicao e tolerancia a falhas");
     puts("  help | exit                   mostra ajuda ou encerra");
 }
 
@@ -191,6 +372,85 @@ static bool executarComando(SistemaArquivos *sistema, char *linha)
         imprimirStatus(sistema, argumento != NULL && strcmp(argumento, "--details") == 0);
         return true;
     }
+    if (strcmp(comando, "disk_status") == 0)
+    {
+        imprimirStatusDisco(sistema->disco);
+        return true;
+    }
+    if (strcmp(comando, "disk_demo") == 0)
+    {
+        argumento = proximoToken(&cursor);
+        AlgoritmoEscalonamento algoritmo;
+        if (argumento != NULL && !analisarAlgoritmo(argumento, &algoritmo))
+        {
+            puts("Algoritmo invalido. Use fcfs, sstf, scan ou cscan.");
+        }
+        else
+        {
+            if (argumento != NULL)
+            {
+                configurarEscalonamento(sistema->disco, algoritmo);
+            }
+            imprimirDemoEscalonamento(sistema->disco);
+        }
+        return true;
+    }
+    if (strcmp(comando, "disk_algo") == 0)
+    {
+        argumento = proximoToken(&cursor);
+        AlgoritmoEscalonamento algoritmo;
+        bool sucesso = analisarAlgoritmo(argumento, &algoritmo) &&
+            configurarEscalonamento(sistema->disco, algoritmo);
+        puts(sucesso ? "Algoritmo de escalonamento atualizado." :
+            "Uso: disk_algo fcfs|sstf|scan|cscan");
+        return true;
+    }
+    if (strcmp(comando, "storage") == 0)
+    {
+        argumento = proximoToken(&cursor);
+        bool sucesso = argumento != NULL &&
+            (strcmp(argumento, "hdd") == 0 || strcmp(argumento, "ssd") == 0) &&
+            configurarSSD(sistema->disco, strcmp(argumento, "ssd") == 0);
+        puts(sucesso ? "Modelo de armazenamento atualizado." : "Uso: storage hdd|ssd");
+        return true;
+    }
+    if (strcmp(comando, "ssd_demo") == 0)
+    {
+        puts(executarDemoSSD() ? "Demonstracao SSD concluida." :
+            "Falha na demonstracao SSD.");
+        return true;
+    }
+    if (strcmp(comando, "raid_demo") == 0)
+    {
+        argumento = proximoToken(&cursor);
+        char *falha_texto = proximoToken(&cursor);
+        size_t falha = 0;
+        if (falha_texto != NULL)
+        {
+            char *fim;
+            unsigned long valor = strtoul(falha_texto, &fim, 10);
+            if (*fim != '\0' || valor > NUMERO_DISCOS_RAID)
+            {
+                puts("Numero do disco invalido; use um valor entre 1 e 3.");
+                return true;
+            }
+            falha = (size_t)valor;
+        }
+        if (argumento == NULL || strlen(argumento) != 1 ||
+            (argumento[0] != '0' && argumento[0] != '1' && argumento[0] != '5'))
+        {
+            puts("Uso: raid_demo 0|1|5 [DISCO_FALHO]");
+            return true;
+        }
+        NivelRaid nivel = argumento[0] == '0' ? RAID_0 :
+            (argumento[0] == '1' ? RAID_1 : RAID_5);
+        if (falha == 0 && nivel == RAID_5)
+        {
+            falha = 2;
+        }
+        executarDemoRaid(nivel, falha);
+        return true;
+    }
     if (strcmp(comando, "tree") == 0)
     {
         argumento = proximoToken(&cursor);
@@ -246,7 +506,7 @@ static bool executarComando(SistemaArquivos *sistema, char *linha)
     {
         puts(mudarDiretorio(sistema, argumento) ? "Diretorio alterado." : "Diretorio nao encontrado.");
     }
-    else if (strcmp(comando, "read") == 0)
+    else if (strcmp(comando, "read") == 0 || strcmp(comando, "read_file") == 0)
     {
         unsigned char *dados = NULL;
         size_t tamanho = 0;
@@ -260,7 +520,8 @@ static bool executarComando(SistemaArquivos *sistema, char *linha)
             puts("Nao foi possivel ler o arquivo.");
         }
     }
-    else if (strcmp(comando, "write") == 0 || strcmp(comando, "update") == 0)
+    else if (strcmp(comando, "write") == 0 || strcmp(comando, "write_file") == 0 ||
+        strcmp(comando, "update") == 0)
     {
         char *texto = restoDaLinha(&cursor);
         bool sucesso = argumento != NULL && escreverArquivo(sistema, argumento,
@@ -325,6 +586,15 @@ static void executarTestes(void)
 
     const unsigned char texto[] = "teste de leitura";
     assert(escreverArquivo(&sistema, "logs/app.log", texto, sizeof(texto) - 1));
+    assert(configurarSSD(disco, true));
+    uint32_t bloco_logico = disco->blocos[arquivo->inode.bloco_indice].tamanho[0];
+    assert(escreverArquivo(&sistema, "logs/app.log", texto, sizeof(texto) - 1));
+    uint32_t pagina_anterior = disco->pagina_logica_para_fisica[bloco_logico];
+    assert(pagina_anterior != UINT32_MAX);
+    assert(escreverArquivo(&sistema, "logs/app.log", texto, sizeof(texto) - 1));
+    assert(disco->pagina_logica_para_fisica[bloco_logico] != pagina_anterior);
+    assert(disco->ciclos_apagamento[pagina_anterior] == 1);
+    assert(configurarSSD(disco, false));
     unsigned char *lido = NULL;
     size_t tamanho_lido = 0;
     assert(lerArquivo(&sistema, "/sistema/logs/app.log", &lido, &tamanho_lido));
@@ -332,10 +602,55 @@ static void executarTestes(void)
     assert(memcmp(lido, texto, tamanho_lido) == 0);
     free(lido);
 
+    assert(configurarEscalonamento(disco, ESCALONAMENTO_SSTF));
+    uint64_t movimento_antes = disco->movimento_total;
+    assert(imprimirDemoEscalonamento(disco));
+    assert(disco->movimento_total - movimento_antes == 208);
+    assert(configurarEscalonamento(disco, ESCALONAMENTO_FCFS));
+    movimento_antes = disco->movimento_total;
+    assert(imprimirDemoEscalonamento(disco));
+    assert(disco->movimento_total - movimento_antes == 469);
+    assert(configurarEscalonamento(disco, ESCALONAMENTO_SCAN));
+    movimento_antes = disco->movimento_total;
+    assert(imprimirDemoEscalonamento(disco));
+    assert(disco->movimento_total - movimento_antes == 331);
+    assert(configurarEscalonamento(disco, ESCALONAMENTO_CSCAN));
+    movimento_antes = disco->movimento_total;
+    assert(imprimirDemoEscalonamento(disco));
+    assert(disco->movimento_total - movimento_antes == 382);
+
+    ArranjoRaid raid;
+    unsigned char dados_raid[MAX_DADOS_RAID5];
+    unsigned char dados_recuperados[MAX_DADOS_RAID5];
+    size_t tamanho_recuperado = 0;
+    for (size_t i = 0; i < sizeof(dados_raid); i++)
+    {
+        dados_raid[i] = (unsigned char)(i % 251);
+    }
+    assert(inicializarRaid(&raid, RAID_5));
+    assert(escreverRaid(&raid, dados_raid, sizeof(dados_raid)));
+    assert(definirFalhaRaid(&raid, 1, true));
+    assert(lerRaid(&raid, dados_recuperados, sizeof(dados_recuperados), &tamanho_recuperado));
+    assert(tamanho_recuperado == sizeof(dados_raid));
+    assert(memcmp(dados_raid, dados_recuperados, sizeof(dados_raid)) == 0);
+
+    assert(inicializarRaid(&raid, RAID_1));
+    assert(escreverRaid(&raid, dados_raid, TAMANHO_BLOCO));
+    assert(definirFalhaRaid(&raid, 0, true));
+    assert(lerRaid(&raid, dados_recuperados, sizeof(dados_recuperados), &tamanho_recuperado));
+    assert(tamanho_recuperado == TAMANHO_BLOCO);
+    assert(memcmp(dados_raid, dados_recuperados, TAMANHO_BLOCO) == 0);
+
+    assert(inicializarRaid(&raid, RAID_0));
+    assert(escreverRaid(&raid, dados_raid, sizeof(dados_raid)));
+    assert(definirFalhaRaid(&raid, 1, true));
+    assert(!lerRaid(&raid, dados_recuperados, sizeof(dados_recuperados), &tamanho_recuperado));
+
     assert(redimensionarCaminho(&sistema, "/sistema/logs/app.log", 5000));
     assert(arquivo->inode.tamanho == 5000);
     assert(!removerDiretorio(&sistema, "/sistema/logs"));
     assert(removerArquivo(&sistema, "/sistema/logs/app.log"));
+    assert(disco->pagina_logica_para_fisica[bloco_logico] == UINT32_MAX);
     assert(removerDiretorio(&sistema, "/sistema/logs"));
     assert(removerDiretorio(&sistema, "/sistema"));
 
