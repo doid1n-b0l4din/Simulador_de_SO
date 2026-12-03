@@ -40,6 +40,7 @@ static bool validarBlocoIndice(const Disco *disco, const Inode *inode)
 
 static void liberarBlocoFisico(Disco *disco, uint32_t indice)
 {
+    liberarPaginaSSD(disco, indice);
     disco->blocos[indice] = (Bloco){0};
     disco->bitmap[indice] = false;
     disco->papeis_blocos[indice] = TIPO_BLOCO_LIVRE;

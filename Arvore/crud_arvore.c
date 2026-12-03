@@ -243,6 +243,7 @@ bool lerArquivo(SistemaArquivos *sistema, const char *caminho, unsigned char **d
 	unsigned char *conteudo;
 	size_t copiados = 0;
 	size_t quantidade_blocos;
+	uint32_t blocos[TAMANHO_DISCO];
 
 	if (entrada == NULL || entrada->inode.tipo != ARQUIVO || dados == NULL || tamanho == NULL)
 	{
@@ -258,7 +259,16 @@ bool lerArquivo(SistemaArquivos *sistema, const char *caminho, unsigned char **d
 		(entrada->inode.tamanho % sizeof(Bloco) != 0);
 	for (size_t i = 0; i < quantidade_blocos; i++)
 	{
-		uint32_t indice = sistema->disco->blocos[entrada->inode.bloco_indice].tamanho[i];
+		blocos[i] = sistema->disco->blocos[entrada->inode.bloco_indice].tamanho[i];
+	}
+	if (!processarOperacoesIO(sistema->disco, blocos, quantidade_blocos, false))
+	{
+		free(conteudo);
+		return false;
+	}
+	for (size_t i = 0; i < quantidade_blocos; i++)
+	{
+		uint32_t indice = blocos[i];
 		size_t trecho = entrada->inode.tamanho - copiados;
 		if (trecho > sizeof(Bloco))
 		{
@@ -278,6 +288,7 @@ bool escreverArquivo(SistemaArquivos *sistema, const char *caminho, const unsign
 	Entrada *entrada = resolverCaminho(sistema, caminho);
 	size_t quantidade_blocos;
 	size_t copiados = 0;
+	uint32_t blocos[TAMANHO_DISCO];
 
 	if (entrada == NULL || entrada->inode.tipo != ARQUIVO || (dados == NULL && tamanho != 0) ||
 		!redimensionarArquivo(sistema->disco, &entrada->inode, tamanho))
@@ -288,7 +299,15 @@ bool escreverArquivo(SistemaArquivos *sistema, const char *caminho, const unsign
 	quantidade_blocos = tamanho / sizeof(Bloco) + (tamanho % sizeof(Bloco) != 0);
 	for (size_t i = 0; i < quantidade_blocos; i++)
 	{
-		uint32_t indice = sistema->disco->blocos[entrada->inode.bloco_indice].tamanho[i];
+		blocos[i] = sistema->disco->blocos[entrada->inode.bloco_indice].tamanho[i];
+	}
+	if (!processarOperacoesIO(sistema->disco, blocos, quantidade_blocos, true))
+	{
+		return false;
+	}
+	for (size_t i = 0; i < quantidade_blocos; i++)
+	{
+		uint32_t indice = blocos[i];
 		size_t trecho = tamanho - copiados;
 		if (trecho > sizeof(Bloco))
 		{
