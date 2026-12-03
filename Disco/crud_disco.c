@@ -1,4 +1,5 @@
 #include "disco.h"
+#include <stdlib.h>
 
 Bloco criarbloco() //Blocos são criados na stack
 {
@@ -11,7 +12,7 @@ Disco *criarDisco() //Discos são criados no heap
     Disco *novoDisco = malloc(sizeof(Disco));
     if (novoDisco == NULL)
     {
-        return NULL;
+        goto disco_null;
     }
 
     (*novoDisco).quantidade_blocos = TAMANHO_DISCO;
@@ -22,6 +23,7 @@ Disco *criarDisco() //Discos são criados no heap
         (*novoDisco).bitmap[i] = false;
     }
 
+    disco_null:
     return novoDisco;
 }
 
